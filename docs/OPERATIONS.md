@@ -130,15 +130,18 @@ call or filesystem scan.
 
 # MCP Setup
 
-Set `BULLETJOURNAL_PUBLIC_ORIGIN` to the canonical HTTPS Controller origin before
-using OAuth or generating an OpenCode MCP setup archive. Instance initialization
-seeds `<instance-root>/config/AGENTS.md` only when it is absent. Operators may
-edit this file, but it is included in every authorized project setup download;
-never put tokens, cookies, API keys, or other secrets in it.
+Set `BULLETJOURNAL_PUBLIC_ORIGIN` to the canonical HTTPS Controller origin. On
+the project page, click **Copy MCP setup prompt** and paste it into your MCP
+client in the intended local project. Follow the client's OAuth directions.
+If a different `bulletjournal_*` server is enabled in that context (including
+an old instance-suffixed name), disable it before retrying.
 
-Project viewers can download the OpenCode archive from the MCP setup menu. Extract
-it into its own directory, add that directory through OpenCode's Add Project flow,
-and complete OAuth when OpenCode first connects. Only OpenCode setup is shipped.
+Project viewers receive `mcp_setup_prompt` in `GET /api/v1/projects/{project_id}`.
+This replaces the OpenCode ZIP download. The project runtime now sends agent
+instructions on MCP initialization, including guidance from its installed template
+providers. Update the runtime's editor and provider packages to receive them.
+Existing `<instance-root>/config/AGENTS.md` files are left in place but no longer
+distributed. Move any custom guidance you still need to your template provider.
 
 Managed MCP projects require `BULLETJOURNAL_ENABLE_MCP=true` in the instance
 runtime `.env`. It is seeded for new instances; after changing it, restart each

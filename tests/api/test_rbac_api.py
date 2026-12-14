@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
 from fastapi.testclient import TestClient
 
 from bulletjournal_controller.api import create_app
 from bulletjournal_controller.api.deps import ServiceContainer
+from bulletjournal_controller.services import SESSION_COOKIE_NAME
 
 
 def _login(app, username: str) -> TestClient:
@@ -47,6 +51,7 @@ def test_project_roles_filter_visibility_and_enforce_admin_actions(instance_root
         detail = client.get(f'/api/v1/projects/{project.project_id}')
         assert detail.status_code == 200
         assert detail.json()['effective_role'] == 'editor'
+        assert detail.json()['mcp_setup_prompt'] is None  # No public origin configured.
         assert client.post(
             f'/api/v1/projects/{project.project_id}/start',
             headers={'origin': 'http://testserver'},
@@ -69,6 +74,36 @@ def test_project_roles_filter_visibility_and_enforce_admin_actions(instance_root
         assert client.get('/api/v1/projects').json() == []
         assert client.get(f'/api/v1/projects/{project.project_id}').status_code == 404
         assert client.get(f'/p/{project.project_id}/', follow_redirects=False).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ('project_id', 'origin'),
+    [
+        ('2026_11_scraping_templates', 'https://preprod-bulletjournal.atlas'),
+        ('study-a', 'http://localhost:8780'),
+        ('study-b', 'https://[invalid'),
+    ],
+)
+def test_project_detail_mcp_setup_prompt(instance_root, server_config, project_id, origin) -> None:
+    app = create_app(instance_root=instance_root, server_config=replace(server_config, public_origin=origin))
+    container = app.state.container
+    owner = container.auth_service.create_user(username='owner', display_name='Owner', password='secret-pass')
+    _project(container, owner.user_id, project_id)
+    session = container.auth_service.create_session(user=owner, user_agent='test', remote_addr='127.0.0.1')
+    with TestClient(app) as client:
+        client.cookies.set(SESSION_COOKIE_NAME, session.cookie_value)
+        response = client.get(f'/api/v1/projects/{project_id}')
+    assert response.status_code == 200
+    if origin == 'https://[invalid':
+        assert response.json()['mcp_setup_prompt'] is None
+        return
+    assert response.json()['mcp_setup_prompt'] == (
+        f'Configure the MCP server at {origin}/p/{project_id}/mcp under name `bulletjournal_{project_id}`. '
+        'Add it only to the local project-level configuration, not your global list of MCP servers. '
+        'If any user action is needed (such as OAuth flows) to finish setting up, clearly explain the next steps. '
+        'If any other MCP server with a different `bulletjournal_*` name is already enabled in the current context, '
+        'refuse this request and explain that only one BulletJournal project may be active at a time.'
+    )
 
 
 def test_all_users_is_persisted_and_server_admin_bypasses_grants(instance_root, server_config) -> None:

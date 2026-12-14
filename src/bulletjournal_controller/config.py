@@ -87,8 +87,17 @@ def canonical_public_origin(value: str | None, *, allow_http: bool = False) -> s
     """Return the configured external origin without accepting request headers."""
     if not value:
         raise ConfigurationError('BULLETJOURNAL_PUBLIC_ORIGIN is required for OAuth and MCP setup.')
-    parsed = urlsplit(value.strip())
-    if parsed.scheme not in ({'https', 'http'} if allow_http else {'https'}) or not parsed.netloc:
+    value = value.strip()
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port  # urlsplit defers port validation until the port is read.
+    except ValueError as exc:
+        raise ConfigurationError('BULLETJOURNAL_PUBLIC_ORIGIN must be a valid origin.') from exc
+    if (
+        not parsed.hostname
+        or any(char.isspace() for char in value)
+        or parsed.scheme not in ({'https', 'http'} if allow_http else {'https'})
+    ):
         scheme = 'HTTPS' if not allow_http else 'HTTP or HTTPS'
         raise ConfigurationError(f'BULLETJOURNAL_PUBLIC_ORIGIN must be a valid {scheme} origin.')
     if parsed.path not in {'', '/'} or parsed.query or parsed.fragment or parsed.username or parsed.password:

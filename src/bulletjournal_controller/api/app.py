@@ -16,6 +16,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 
+from bulletjournal_controller import __version__
 from bulletjournal_controller.api.auth import get_current_user, set_session_cookie
 from bulletjournal_controller.api.deps import ServiceContainer
 from bulletjournal_controller.api.errors import install_error_handlers
@@ -47,7 +48,7 @@ def create_app(*, instance_root: Path, server_config: ServerConfig) -> FastAPI:
             app.state.container.stop()
             await app.state.container.aclose()
 
-    app = FastAPI(title='BulletJournal-Controller', version='1.0.2', lifespan=lifespan)
+    app = FastAPI(title='BulletJournal-Controller', version=__version__, lifespan=lifespan)
     app.state.server_config = server_config
     app.state.instance_paths = instance_paths
     app.state.container = ServiceContainer(

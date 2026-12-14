@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 
 from bulletjournal_controller.api.auth import get_current_user, require_same_origin
 from bulletjournal_controller.api.schemas import (
@@ -15,7 +15,7 @@ from bulletjournal_controller.api.schemas import (
     UpdateEnvironmentRequest,
     UpdateProjectRequest,
 )
-from bulletjournal_controller.domain.errors import NotFoundError
+from bulletjournal_controller.domain.errors import ConfigurationError, NotFoundError
 
 router = APIRouter(prefix='/projects', tags=['projects'])
 
@@ -92,6 +92,18 @@ def get_project(project_id: str, request: Request, _user=Depends(get_current_use
     project = container.authorization_service.require_project_viewer(_user, project_id)
     metrics = container.metrics_service.cached_project_metrics_map([project]).get(project.project_id)
     payload = _project_payload(container, project, _user, metrics)
+    try:
+        mcp_url = container.oauth_service.resource_url(project.project_id)
+    except ConfigurationError:
+        payload['mcp_setup_prompt'] = None
+    else:
+        payload['mcp_setup_prompt'] = (
+            f'Configure the MCP server at {mcp_url} under name `bulletjournal_{project.project_id}`. '
+            'Add it only to the local project-level configuration, not your global list of MCP servers. '
+            'If any user action is needed (such as OAuth flows) to finish setting up, clearly explain the next steps. '
+            'If any other MCP server with a different `bulletjournal_*` name is already enabled in the current '
+            'context, refuse this request and explain that only one BulletJournal project may be active at a time.'
+        )
     payload['recent_jobs'] = [
         container.job_service.job_payload(job) for job in container.jobs.list_for_project(project_id)
     ]
@@ -128,21 +140,6 @@ def queue_project_export(
         payload={'export_mode': payload.mode},
     )
     return {'job': container.job_service.job_payload(job)}
-
-
-@router.get('/{project_id}/mcp-config/opencode')
-def download_opencode_mcp_config(project_id: str, request: Request, _user=Depends(get_current_user)):
-    container = request.app.state.container
-    project = container.authorization_service.require_project_viewer(_user, project_id)
-    archive, filename = container.mcp_config_service.opencode_archive(project.project_id)
-    return Response(
-        content=archive,
-        media_type='application/zip',
-        headers={
-            'Content-Disposition': f'attachment; filename="{filename}"',
-            'Cache-Control': 'private, no-store',
-        },
-    )
 
 
 @router.patch('/{project_id}', dependencies=[Depends(require_same_origin)])

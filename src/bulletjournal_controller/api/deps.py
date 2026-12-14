@@ -14,7 +14,6 @@ from bulletjournal_controller.services.environment_service import EnvironmentSer
 from bulletjournal_controller.services.export_service import ExportService
 from bulletjournal_controller.services.job_events import JobEventBroker
 from bulletjournal_controller.services.job_service import JobService
-from bulletjournal_controller.services.mcp_config_service import McpConfigService
 from bulletjournal_controller.services.metrics_service import MetricsService
 from bulletjournal_controller.services.oauth_service import OAuthService
 from bulletjournal_controller.services.project_service import ProjectService
@@ -84,11 +83,6 @@ class ServiceContainer:
             oauth=self.oauth,
             users=self.users,
             authorization_service=self.authorization_service,
-            server_config=server_config,
-        )
-        self.mcp_config_service = McpConfigService(
-            instance_paths=instance_paths,
-            instance_config=self.instance_config,
             server_config=server_config,
         )
         self.environment_service = EnvironmentService(

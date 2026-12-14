@@ -79,6 +79,7 @@ type Project = {
     disk_breakdown_bytes?: Record<DiskCategory, number>
   }
   recent_jobs?: JobRecord[]
+  mcp_setup_prompt?: string | null
   effective_role: 'project_admin' | 'editor' | null
   roles: ProjectRoles
 }
@@ -1937,24 +1938,6 @@ function lockfileDownloadUrl(projectId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/lockfile`
 }
 
-function responseDownloadFilename(response: Response): string | null {
-  const contentDisposition = response.headers.get('content-disposition') || ''
-  const utf8Match = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i)
-  if (utf8Match) {
-    try {
-      return decodeURIComponent(utf8Match[1])
-    } catch {
-      return utf8Match[1]
-    }
-  }
-  const quotedMatch = contentDisposition.match(/filename="([^"]+)"/i)
-  if (quotedMatch) {
-    return quotedMatch[1]
-  }
-  const plainMatch = contentDisposition.match(/filename=([^;]+)/i)
-  return plainMatch ? plainMatch[1].trim() : null
-}
-
 function isProjectOpenable(project: Project): boolean {
   return project.status === 'running' && project.runtime.container_port !== null
 }
@@ -3490,7 +3473,7 @@ function ProjectPage() {
   const [pendingRemovalKind, setPendingRemovalKind] = useState<ProjectRemovalKind | null>(null)
   const [showArchiveModal, setShowArchiveModal] = useState(false)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
-  const [downloadingMcpConfig, setDownloadingMcpConfig] = useState(false)
+  const [mcpCopyFeedback, setMcpCopyFeedback] = useState<'copied' | 'manual' | 'unavailable' | null>(null)
   const [submittingExportMode, setSubmittingExportMode] = useState<'code_and_constants' | 'snapshot' | null>(null)
   const [preparingExportIds, setPreparingExportIds] = useState<string[]>([])
   const [downloadingJobIds, setDownloadingJobIds] = useState<string[]>([])
@@ -3725,7 +3708,7 @@ function ProjectPage() {
           gpu_enabled: limitsForm.gpu_enabled,
         }),
       })
-      setProject(nextProject)
+      setProject((current) => ({ ...current, ...nextProject }))
       setLimitsForm({
         cpu_limit_input: formatCpuInputValue(nextProject.limits.cpu_limit_millis),
         memory_limit_input: formatMemoryInputValue(nextProject.limits.memory_limit_bytes),
@@ -3891,27 +3874,17 @@ function ProjectPage() {
     }
   }
 
-  async function downloadOpenCodeMcpConfig() {
-    setError(null)
-    setDownloadingMcpConfig(true)
+  async function copyMcpSetupPrompt() {
+    const prompt = project?.mcp_setup_prompt
+    if (!prompt) {
+      setMcpCopyFeedback('unavailable')
+      return
+    }
     try {
-      const response = await fetch(`/api/v1/projects/${projectId}/mcp-config/opencode`, { credentials: 'include' })
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null)
-        throw new Error(payload?.detail || 'Failed to download MCP configuration.')
-      }
-      const objectUrl = window.URL.createObjectURL(await response.blob())
-      const link = document.createElement('a')
-      link.href = objectUrl
-      link.download = responseDownloadFilename(response) || `${projectId}.zip`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.URL.revokeObjectURL(objectUrl)
-    } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Failed to download MCP configuration.')
-    } finally {
-      setDownloadingMcpConfig(false)
+      await navigator.clipboard.writeText(prompt)
+      setMcpCopyFeedback('copied')
+    } catch {
+      setMcpCopyFeedback('manual')
     }
   }
 
@@ -4010,14 +3983,21 @@ function ProjectPage() {
             <button
               className="button-secondary icon-action mcp-action"
               type="button"
-              aria-label={downloadingMcpConfig ? 'Downloading OpenCode MCP configuration' : 'Download OpenCode MCP configuration'}
-              title={downloadingMcpConfig ? 'Downloading OpenCode MCP configuration' : 'Download OpenCode MCP configuration'}
-              disabled={downloadingMcpConfig}
-              onClick={() => void downloadOpenCodeMcpConfig()}
+              aria-label="Copy MCP setup prompt"
+              title="Copy MCP setup prompt"
+              onClick={() => void copyMcpSetupPrompt()}
             >
               <McpIcon width={20} height={20} />
             </button>
+            <div role="status">
+              {mcpCopyFeedback === 'copied' && 'MCP setup prompt copied. Paste it into your AI client in the local project.'}
+              {mcpCopyFeedback === 'manual' && <label htmlFor="mcp-setup-prompt">Clipboard unavailable. Copy the MCP setup prompt below.</label>}
+              {mcpCopyFeedback === 'unavailable' && 'MCP setup requires a valid BULLETJOURNAL_PUBLIC_ORIGIN on the Controller.'}
+            </div>
           </div>
+          {mcpCopyFeedback === 'manual' && (
+            <textarea id="mcp-setup-prompt" readOnly value={project.mcp_setup_prompt ?? ''} onFocus={(event) => event.currentTarget.select()} />
+          )}
           <div className="metrics-row">
             {metrics.map((metric) => (
               metric.label === 'Disk' ? <ProjectDiskMetric key={metric.label} project={displayProject} metric={metric} /> : <div key={metric.label} className={classNames('meta-item', 'metric-chip', metric.tone)}>
@@ -4365,6 +4345,7 @@ function ProjectPage() {
 }
 
 function AppRoutes() {
+  const { pathname } = useLocation()
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
@@ -4372,7 +4353,7 @@ function AppRoutes() {
         path="/projects/:projectId"
         element={
           <AuthGate>
-            <ProjectPage />
+            <ProjectPage key={pathname} />
           </AuthGate>
         }
       />

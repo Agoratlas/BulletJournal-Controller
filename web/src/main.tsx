@@ -737,6 +737,10 @@ style.textContent = `
   }
   .quick-actions {
     margin-top: 0;
+    align-items: center;
+  }
+  .mcp-copy-success {
+    color: var(--accent-strong);
   }
   .inline-feedback {
     display: inline-flex;
@@ -3473,7 +3477,7 @@ function ProjectPage() {
   const [pendingRemovalKind, setPendingRemovalKind] = useState<ProjectRemovalKind | null>(null)
   const [showArchiveModal, setShowArchiveModal] = useState(false)
   const [exportMenuOpen, setExportMenuOpen] = useState(false)
-  const [mcpCopyFeedback, setMcpCopyFeedback] = useState<'copied' | 'manual' | 'unavailable' | null>(null)
+  const [mcpCopyFeedback, setMcpCopyFeedback] = useState<{ kind: 'copied' | 'manual' | 'unavailable' } | null>(null)
   const [submittingExportMode, setSubmittingExportMode] = useState<'code_and_constants' | 'snapshot' | null>(null)
   const [preparingExportIds, setPreparingExportIds] = useState<string[]>([])
   const [downloadingJobIds, setDownloadingJobIds] = useState<string[]>([])
@@ -3561,6 +3565,12 @@ function ProjectPage() {
     }
     setOptimisticAction(null)
   }, [activeJobIds, optimisticAction])
+
+  useEffect(() => {
+    if (mcpCopyFeedback?.kind !== 'copied') return
+    const timer = window.setTimeout(() => setMcpCopyFeedback(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [mcpCopyFeedback])
 
   useEffect(() => {
     if (environmentActionFeedback?.tone !== 'success') {
@@ -3877,14 +3887,14 @@ function ProjectPage() {
   async function copyMcpSetupPrompt() {
     const prompt = project?.mcp_setup_prompt
     if (!prompt) {
-      setMcpCopyFeedback('unavailable')
+      setMcpCopyFeedback({ kind: 'unavailable' })
       return
     }
     try {
       await navigator.clipboard.writeText(prompt)
-      setMcpCopyFeedback('copied')
+      setMcpCopyFeedback({ kind: 'copied' })
     } catch {
-      setMcpCopyFeedback('manual')
+      setMcpCopyFeedback({ kind: 'manual' })
     }
   }
 
@@ -3990,12 +4000,12 @@ function ProjectPage() {
               <McpIcon width={20} height={20} />
             </button>
             <div role="status">
-              {mcpCopyFeedback === 'copied' && 'MCP setup prompt copied. Paste it into your AI client in the local project.'}
-              {mcpCopyFeedback === 'manual' && <label htmlFor="mcp-setup-prompt">Clipboard unavailable. Copy the MCP setup prompt below.</label>}
-              {mcpCopyFeedback === 'unavailable' && 'MCP setup requires a valid BULLETJOURNAL_PUBLIC_ORIGIN on the Controller.'}
+              {mcpCopyFeedback?.kind === 'copied' && <span className="mcp-copy-success">MCP setup prompt copied.</span>}
+              {mcpCopyFeedback?.kind === 'manual' && <label htmlFor="mcp-setup-prompt">Clipboard unavailable. Copy the MCP setup prompt below.</label>}
+              {mcpCopyFeedback?.kind === 'unavailable' && 'MCP setup requires a valid BULLETJOURNAL_PUBLIC_ORIGIN on the Controller.'}
             </div>
           </div>
-          {mcpCopyFeedback === 'manual' && (
+          {mcpCopyFeedback?.kind === 'manual' && (
             <textarea id="mcp-setup-prompt" readOnly value={project.mcp_setup_prompt ?? ''} onFocus={(event) => event.currentTarget.select()} />
           )}
           <div className="metrics-row">

@@ -8,6 +8,7 @@ def test_mcp_scope_map_matches_the_shipped_runtime_tool_contract() -> None:
         'list_templates',
         'get_template',
         'get_project_state',
+        'get_artifact_preview',
         'get_run',
         'wait_for_run',
         'get_notebook_source',
@@ -26,6 +27,6 @@ def test_mcp_scope_map_matches_the_shipped_runtime_tool_contract() -> None:
 
 
 def test_mcp_scope_map_rejects_deferred_tools() -> None:
-    payload = {'method': 'tools/call', 'params': {'name': 'get_artifact_preview'}}
+    payload = {'method': 'tools/call', 'params': {'name': 'download_artifact'}}
 
     assert _mcp_scope(payload) is None

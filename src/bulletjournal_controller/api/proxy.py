@@ -17,6 +17,7 @@ _READ_TOOLS = {
     'list_templates',
     'get_template',
     'get_project_state',
+    'get_artifact_preview',
     'get_run',
     'wait_for_run',
     'get_notebook_source',

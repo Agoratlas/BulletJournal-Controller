@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from threading import Lock
 
 from bulletjournal_controller.domain.models import ProjectRecord
 from bulletjournal_controller.services.disk_accounting import disk_path_bytes, read_runtime_accounting
@@ -36,7 +37,8 @@ class MetricsService:
         self._runtime_inode_cache: dict[str, tuple[str, set[tuple[int, int]]]] = {}
         self._project_disk_usage_cache: dict[str, tuple[str, int | None, int | None, float, int]] = {}
         self._project_disk_breakdown_cache: dict[str, tuple[str, dict[str, int]]] = {}
-        self._docker_stats_cache: dict[tuple[str, ...], tuple[float, dict[str, dict[str, object]]]] = {}
+        self._docker_stats_cache: dict[str, tuple[float, dict[str, object]]] = {}
+        self._docker_stats_lock = Lock()
         self._container_rw_size_cache: dict[str, tuple[float, int | None]] = {}
         self._system_metrics_cache: tuple[float, dict[str, object]] | None = None
 
@@ -59,7 +61,11 @@ class MetricsService:
 
     def project_metrics_map(self, projects: list[ProjectRecord]) -> dict[str, dict[str, object]]:
         runtime_metrics = self._docker_stats_by_container_name(
-            [project.container_name for project in projects if project.container_name]
+            {
+                project.container_name: project.container_id or project.container_name
+                for project in projects
+                if project.container_name
+            }
         )
         metrics: dict[str, dict[str, object]] = {}
         for project in projects:
@@ -92,6 +98,12 @@ class MetricsService:
         for cache in (self._runtime_inode_cache, self._project_disk_usage_cache, self._project_disk_breakdown_cache):
             for project_id in set(cache) - project_ids:
                 cache.pop(project_id, None)
+        container_keys = {
+            project.container_id or project.container_name for project in projects if project.container_name
+        }
+        with self._docker_stats_lock:
+            for key in set(self._docker_stats_cache) - container_keys:
+                self._docker_stats_cache.pop(key, None)
 
     def cached_project_metrics_map(self, projects: list[ProjectRecord]) -> dict[str, dict[str, object]]:
         """Return the latest collected values without blocking on metric collection."""
@@ -106,11 +118,9 @@ class MetricsService:
                 if cached_breakdown is not None:
                     project_metrics['disk_breakdown_bytes'] = dict(cached_breakdown[1])
             if project.container_name:
-                for _, stats in self._docker_stats_cache.values():
-                    runtime = stats.get(project.container_name)
-                    if runtime is not None:
-                        project_metrics.update(runtime)
-                        break
+                cached_runtime = self._docker_stats_cache.get(project.container_id or project.container_name)
+                if cached_runtime is not None:
+                    project_metrics.update(cached_runtime[1])
                 cached_size = self._container_rw_size_cache.get(project.container_name)
                 if cached_size is not None and 'disk_used_bytes' in project_metrics:
                     _, size_rw = cached_size
@@ -218,32 +228,33 @@ class MetricsService:
             total += path_size_bytes(Path(log_path_text))
         return total
 
-    def _docker_stats_by_container_name(self, container_names: list[str]) -> dict[str, dict[str, object]]:
-        resolved_names = [name for name in container_names if name]
-        if not resolved_names:
-            return {}
-        cache_key = tuple(sorted(resolved_names))
-        cached = self._docker_stats_cache.get(cache_key)
+    def _docker_stats_by_container_name(self, container_keys: dict[str, str]) -> dict[str, dict[str, object]]:
         now = time.monotonic()
-        if cached is not None:
-            deadline, stats = cached
-            if now < deadline:
-                return stats
+        stats: dict[str, dict[str, object]] = {}
+        pending: dict[str, str] = {}
+        for name, key in container_keys.items():
+            cached = self._docker_stats_cache.get(key)
+            if cached is not None and now < cached[0]:
+                stats[name] = cached[1]
+            else:
+                pending[name] = key
+        if not pending:
+            return stats
         command = [
             *self.docker_adapter.docker_base_command(),
             'stats',
             '--no-stream',
             '--format',
             '{{json .}}',
-            *resolved_names,
+            *pending.values(),
         ]
         try:
             result = self.docker_adapter.run(command, timeout=30)
         except Exception:
-            return {}
+            return stats
         if result.returncode != 0:
-            return {}
-        stats: dict[str, dict[str, object]] = {}
+            return stats
+        deadline = now + DOCKER_STATS_TTL_SECONDS
         for line in (result.stdout or '').splitlines():
             line = line.strip()
             if not line:
@@ -253,18 +264,20 @@ class MetricsService:
             except json.JSONDecodeError:
                 continue
             name = str(payload.get('Name') or '').strip()
-            if not name:
+            key = pending.get(name)
+            if key is None:
                 continue
             memory_used_bytes, memory_limit_bytes = self._parse_memory_usage(str(payload.get('MemUsage') or ''))
-            stats[name] = {
+            runtime = {
                 'cpu_percent': self._parse_percentage(str(payload.get('CPUPerc') or '')),
                 'memory_used_bytes': memory_used_bytes,
                 'memory_limit_bytes': memory_limit_bytes,
             }
-        self._docker_stats_cache[cache_key] = (
-            now + DOCKER_STATS_TTL_SECONDS,
-            stats,
-        )
+            with self._docker_stats_lock:
+                cached = self._docker_stats_cache.get(key)
+                if cached is None or cached[0] <= deadline:
+                    self._docker_stats_cache[key] = (deadline, runtime)
+                stats[name] = self._docker_stats_cache[key][1]
         return stats
 
     def _container_rw_size(self, container_name: str) -> int | None:

@@ -20,6 +20,7 @@ class DummyJobs:
 class RecordingDockerAdapter:
     def __init__(self):
         self.calls: list[list[str]] = []
+        self.cpu_by_container = {'container-a': '1.5%'}
 
     def docker_base_command(self) -> list[str]:
         return ['docker']
@@ -33,14 +34,10 @@ class RecordingDockerAdapter:
                 (),
                 {
                     'returncode': 0,
-                    'stdout': json.dumps(
-                        {
-                            'Name': 'container-a',
-                            'CPUPerc': '1.5%',
-                            'MemUsage': '10MiB / 1GiB',
-                        }
-                    )
-                    + '\n',
+                    'stdout': '\n'.join(
+                        json.dumps({'Name': name, 'CPUPerc': cpu, 'MemUsage': '10MiB / 1GiB'})
+                        for name, cpu in self.cpu_by_container.items()
+                    ),
                     'stderr': '',
                 },
             )()
@@ -200,3 +197,42 @@ def test_cached_project_metrics_returns_stale_snapshot_without_io(tmp_path, monk
     assert metrics[project.project_id]['cpu_percent'] == 1.5
     assert metrics[project.project_id]['disk_used_bytes'] == 1234
     assert docker.calls == []
+
+
+def test_docker_stats_cache_refreshes_each_container_across_batches(tmp_path, monkeypatch) -> None:
+    project_a = make_project(tmp_path, container_name='container-a', container_id='id-a')
+    project_b = make_project(tmp_path, project_id='study-b', container_name='container-b', container_id='id-b')
+    now = 100.0
+    monkeypatch.setattr(metrics_module.time, 'monotonic', lambda: now)
+    docker = RecordingDockerAdapter()
+    docker.cpu_by_container = {'container-a': '100%'}
+    service = MetricsService(instance_paths=None, docker_adapter=docker, runtime_config_service=None, jobs=DummyJobs())
+
+    service.project_metrics(project_a)
+    docker.cpu_by_container = {'container-b': '0.4%'}
+    service.project_metrics_map([project_a, project_b])
+
+    now += metrics_module.DOCKER_STATS_TTL_SECONDS
+    docker.cpu_by_container = {'container-a': '0.3%', 'container-b': '0.5%'}
+    service.project_metrics_map([project_a, project_b])
+
+    metrics = service.cached_project_metrics_map([project_a, project_b])
+    assert metrics[project_a.project_id]['cpu_percent'] == 0.3
+    assert metrics[project_b.project_id]['cpu_percent'] == 0.5
+    assert [command[5:] for command in docker.calls if command[1] == 'stats'] == [
+        ['id-a'],
+        ['id-b'],
+        ['id-a', 'id-b'],
+    ]
+
+
+def test_cached_project_metrics_do_not_reuse_docker_stats_for_recreated_container(tmp_path) -> None:
+    project = make_project(tmp_path, container_name='container-a', container_id='id-a')
+    replacement = make_project(tmp_path, container_name='container-a', container_id='id-b')
+    docker = RecordingDockerAdapter()
+    service = MetricsService(instance_paths=None, docker_adapter=docker, runtime_config_service=None, jobs=DummyJobs())
+
+    service.project_metrics(project)
+    metrics = service.cached_project_metrics_map([replacement])
+
+    assert 'cpu_percent' not in metrics[replacement.project_id]
